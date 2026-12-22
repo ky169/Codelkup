@@ -1,0 +1,54 @@
+# ============================================================
+# 集成回归（金路径）—— 在**整套栈**上跑一遍人走的路
+#
+# 与 ci.yml 的分工：
+#   ci.yml  = 每次提交都跑的快速检查（编译、单测、前端契约测试、构建），不碰数据库；
+#   本工作流 = 真的起 MySQL + Redis + 后端 + nginx，然后跑
+#              "登录 → 提问 → 回答 → 通知 → 采纳 → 搜索 → 清理"这条完整路径。
+#
+# 为什么值得多花这几分钟：
+#   单测能证明"每个函数对"，证明不了"这些函数串起来对"。事务边界、
+#   Flyway 迁移、Redis 计数、SSE 推送、nginx 反代 —— 这些只有整套栈起来才会相遇。
+#
+# 触发策略（刻意如此）：
+#   - pull_request / 合入 main：要进去的代码必须过这条路径；
+#   - workflow_dispatch：手动复跑。
+#   不在每个分支的每次 push 都跑（那是 ci.yml 的职责，几秒到一分钟），
+#   也不留到发布时才跑（那时已经太晚）。
+# ============================================================
+name: E2E
+
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+# 安全审计 run-1 的同一口径：CI 只读仓库内容
+permissions:
+  contents: read
+
+# 同一分支上新的提交会取消上一次还在跑的回归 —— 旧的结论已经没有意义了
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  golden-path:
+    name: 集成 · 金路径
+    runs-on: ubuntu-latest
+    # 冷构建（Maven 拉依赖 + npm ci）+ 起栈 + 走查，留足余量；
+    # 超时比"卡住一直烧额度"好，比"正常情况被误杀"更重要
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      # 一条命令做完全部环境生命周期：生成一次性密钥 → 起栈（含镜像构建）
+      # → 等**业务可用**（/api/system/health 里 mysql/redis 都 UP）→ 走查 → 拆栈。
+      # 失败时脚本自己会把后端日志倒到 stdout，不需要在这里再补一步。
+      - name: 起一次性栈并跑金路径
+        run: python3 deploy/run-e2e.py --timeout 600

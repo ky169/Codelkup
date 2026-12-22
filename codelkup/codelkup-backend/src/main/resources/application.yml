@@ -163,6 +163,14 @@ codelkup:
   # 登录 / 演示账号 / 其它功能完全不受影响。默认 true 以保证本地开发与验收脚本可用。
   auth:
     registration-enabled: ${REGISTRATION_ENABLED:true}
+  # 演示登录（作品集/演示站用）：开启后 /api/system/config 会下发一个**公开**的演示账号，
+  # 登录页据此显示"一键填入"，避免面试官/访客打开站点后卡在登录页不知道输什么。
+  # ⚠️ 默认关闭，且必须显式给出账号与口令：开启等于把这个口令公开到匿名可读的接口上，
+  #    只能指向专门创建的演示账号（绝不要指向管理员账号）。
+  demo-login:
+    enabled: ${DEMO_LOGIN_ENABLED:false}
+    email: ${DEMO_LOGIN_EMAIL:}
+    password: ${DEMO_LOGIN_PASSWORD:}
   jwt:
     # 生产环境必须通过环境变量覆盖；dev 环境在 application-dev.yml 中提供默认值
     secret: ${JWT_SECRET}

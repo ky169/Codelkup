@@ -49,7 +49,9 @@ services:
       - mysql-data:/var/lib/mysql
     healthcheck:
       # 用 root 探活而不是业务账号：首次初始化时业务账号可能还没建好
-      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root -p$$MYSQL_ROOT_PASSWORD --silent"]
+      # ⚠️ 安全审计 run-2：口令走 MYSQL_PWD **环境变量**而不是 `-p<口令>` ——
+      #    否则 root 口令每 10 秒出现在一次进程 argv 里（容器内 ps / /proc 可见）。
+      test: ["CMD-SHELL", "MYSQL_PWD=$$MYSQL_ROOT_PASSWORD mysqladmin ping -h 127.0.0.1 -u root --silent"]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -71,7 +73,8 @@ services:
     volumes:
       - redis-data:/data
     healthcheck:
-      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
+      # ⚠️ 安全审计 run-2：口令改用 REDISCLI_AUTH 环境变量，不再走 `-a` 命令行参数
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli --no-auth-warning ping | grep -q PONG"]
       interval: 10s
       timeout: 3s
       retries: 6
@@ -83,6 +86,11 @@ services:
   backend:
     build:
       context: ./codelkup/codelkup-backend
+      # 可选：Maven 仓库镜像（见 backend/Dockerfile 里的说明）。
+      # 默认空 = 走官方 Central；中国大陆构建时在 .env 里写
+      #   MAVEN_MIRROR_URL=https://maven.aliyun.com/repository/public
+      args:
+        MAVEN_MIRROR_URL: ${MAVEN_MIRROR_URL:-}
     image: codelkup-backend:latest
     restart: unless-stopped
     environment:
@@ -110,6 +118,12 @@ services:
       #    而不是"公网注册开着"。本地演练要开注册请在 .env 里显式写 true
       #    （.env.example 已给 true，seed-demo 需要建 6 个演示账号）。
       REGISTRATION_ENABLED: ${REGISTRATION_ENABLED:-false}
+      # ---------- 演示登录（作品集站点用）----------
+      # 开启后 /api/system/config 会下发这个账号，登录页显示"一键填入"。
+      # 默认关闭：开启等于把口令公开到匿名接口，只应指向专用演示账号。
+      DEMO_LOGIN_ENABLED: ${DEMO_LOGIN_ENABLED:-false}
+      DEMO_LOGIN_EMAIL: ${DEMO_LOGIN_EMAIL:-}
+      DEMO_LOGIN_PASSWORD: ${DEMO_LOGIN_PASSWORD:-}
       # ---------- 限流阈值（L-4 起全部可配；不写则用 application.yml 默认）----------
       # 共享出口 IP（办公/校园 NAT）被注册限流误伤、或演示站要放宽/收紧时，在 .env 覆盖即可。
       RATE_LIMIT_REGISTER_PER_HOUR: ${RATE_LIMIT_REGISTER_PER_HOUR:-5}

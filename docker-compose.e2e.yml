@@ -1,0 +1,36 @@
+# ============================================================
+# 集成回归用的**一次性**编排（叠加在 docker-compose.yml 之上）
+#
+# 用法（推荐走 deploy/run-e2e.py，它负责生成密钥、等健康、跑完拆栈）：
+#   docker compose -p codelkup-e2e --env-file .env.e2e \
+#     -f docker-compose.yml -f docker-compose.e2e.yml up -d
+#
+# 与主编排的关系：只覆盖三处，其余（镜像、启动顺序、健康检查）完全复用 ——
+# 两套写的配置必然会漂移，而"集成测试跑的环境"恰恰不能和"线上跑的环境"不是同一个。
+#
+#   1. 端口换成 E2E_WEB_PORT（默认 8091），不打扰本机 8090 的演示栈；
+#   2. 打开注册 —— 金路径脚本要在空库里现场建两个一次性账号；
+#   3. JVM 堆压到 50%：CI runner 与本地 Docker Desktop 都是共享内存，
+#      让后端和 MySQL 抢内存会得到"随机 OOM"这种最难查的假失败。
+#
+# ⚠️ ports 必须用 !override（Compose 2.24+）：
+#    对序列型字段，Compose 默认是**追加**合并 —— 不写 !override 会同时发布
+#    8090 和 8091，两个栈抢同一个端口，报错还是"port is already allocated"。
+#
+# 数据隔离不靠本文件：靠 project 名（-p codelkup-e2e）。
+# 卷名会自动带上项目前缀，`down -v` 之后不留痕，也不会碰主栈的 mysql-data。
+# ============================================================
+name: codelkup-e2e
+
+services:
+  frontend:
+    ports: !override
+      - "${E2E_WEB_PORT:-8091}:80"
+
+  backend:
+    environment:
+      # 主站默认 REGISTRATION_ENABLED=false（fail-safe）；集成回归必须能建账号
+      REGISTRATION_ENABLED: "true"
+      # 允许脚本连续注册两个账号：默认 5 次/小时/IP，CI 里多个 job 共用出口 IP 时不够
+      RATE_LIMIT_REGISTER_PER_HOUR: "20"
+      JVM_MAX_RAM_PERCENTAGE: "50.0"

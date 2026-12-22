@@ -11,6 +11,22 @@ FROM maven:3.9-eclipse-temurin-21 AS build
 
 WORKDIR /build
 
+# 可选：Maven 仓库镜像。留空 = 用官方 Central，行为与以前完全一致（CI / 海外机器不受影响）。
+#
+# ⚠️ 为什么要这个参数：中国大陆的机器直连 repo.maven.apache.org 经常在
+#    `dependency:go-offline` 阶段超时，构建停在这里，报的还是"某个 jar 描述符读不到"
+#    这种看起来像代码问题的错。实测只有一部分 artifact 失败（不是全断），
+#    所以现象更像"偶发"，很容易被误判成网络抖动、反复重试。
+#    构建时给一次即可：
+#      docker compose build --build-arg MAVEN_MIRROR_URL=https://maven.aliyun.com/repository/public backend
+#    或在 .env 里写 MAVEN_MIRROR_URL=...（compose 已把它透传成 build args，留空则不写文件）。
+ARG MAVEN_MIRROR_URL=""
+RUN if [ -n "$MAVEN_MIRROR_URL" ]; then \
+      mkdir -p /root/.m2 && \
+      printf '<settings><mirrors><mirror><id>mirror</id><mirrorOf>*</mirrorOf><url>%s</url></mirror></mirrors></settings>' \
+        "$MAVEN_MIRROR_URL" > /root/.m2/settings.xml; \
+    fi
+
 # ⚠️ 这一步是构建提速的关键，别合并成一句 COPY . .
 #    先把 pom.xml 单独拷进来让 Maven 把依赖拉全，形成独立的 Docker 层。
 #    之后只要 pom.xml 没改，改 Java 代码就不会触发重新下载依赖 ——
@@ -52,10 +68,20 @@ COPY --from=build --chown=app:app /build/target/*.jar app.jar
 EXPOSE 8085
 
 # 健康检查打项目自定义的 /api/system/health（它内部会探测 MySQL 与 Redis，
-# 比单纯判进程存活更有意义 —— 依赖挂了也能反映出来）。
+# 比单纯判进程存活更有意义）。
+# ⚠️ 安全审计 run-2 修正：**必须在响应体里断言 UP**。该端点即使 MySQL/Redis 全挂
+#    也返回 HTTP 200（本项目统一响应体把失败表达在 body 里），原来的 `curl -f`
+#    只看状态码 → 容器恒为 healthy、依赖故障被完全掩盖（且会让 depends_on
+#    的 service_healthy 照常放行）。deploy.sh 的自检脚本用的就是 body 口径。
 # start-period 给到 75s：Spring Boot 启动 + Flyway 首次迁移在这个窗口内完成。
+#
+# ⚠️ 这里必须是单个 `$`：HEALTHCHECK 的 shell 形式会交给 /bin/sh 执行，
+#    `$$` 是 **compose 文件**里转义 `$` 的写法，写进 Dockerfile 不会被还原 ——
+#    sh 会把 `$$` 展开成进程号，命令变成 `r=1234(curl ...)`，
+#    报 `syntax error: unexpected "("`，容器永远 unhealthy（compose up 直接失败）。
+#    这个错只有真正重建镜像才会暴露：旧镜像里存的是老写法，本地看着一切正常。
 HEALTHCHECK --interval=15s --timeout=5s --start-period=75s --retries=6 \
-  CMD curl -fsS http://127.0.0.1:8085/api/system/health || exit 1
+  CMD r=$(curl -fsS http://127.0.0.1:8085/api/system/health) && echo "$r" | grep -q '"mysql":"UP"' && echo "$r" | grep -q '"redis":"UP"'
 
 # MaxRAMPercentage 让 JVM 按 cgroup 限制计算堆大小，
 # 而不是按宿主机物理内存 —— 容器里默认行为会算出过大的堆，容易被 OOM Kill。

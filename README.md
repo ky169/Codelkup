@@ -57,6 +57,7 @@ cp deploy/.env.production.example .env   # 填强随机密钥（deploy.sh 会拒
 - `deploy/seed-demo.py` —— 演示数据（**内容即本项目的技术决策复盘**，幂等可重复跑）
 - `deploy/verify-deploy.py` —— 上线自检 27 项（含注册开关两态分支：开态 27 / 关态 28；健康 / 静态资源 / 注册登录 / 发帖检索 / 上传卷 / 401 语义 / API 文档 / 限流 / **AI 降级不报错** / **SSE 经 nginx 收到首帧** / **指标不暴露到公网** / **举报路由与管理员边界（未登录 40101、普通用户 40301）** / **站点统计可达** / **站点 config 可读（证明 `.env` 的注册开关真的进了容器）**）
 - `deploy/verify-demo-path.py` —— **金路径端到端走查 44 项**（登录→发帖（提问）→回答→点赞→收藏→关注→通知未读+**SSE 实时推送**→采纳闭环→检索→草稿→排行→AI→清理现场；带 `--site`，本地 compose 与公网域名同一套）
+- `deploy/run-e2e.py` —— **一条命令做完整集成回归**：生成一次性密钥 → 起一次性栈（独立 project / 独立端口，不碰主栈数据）→ 等 `/api/system/health` 真报 mysql+redis UP → 跑上面的金路径 → `down -v` 拆干净；失败自动倒后端日志。`--no-build` 复用本地镜像，CI 默认重建
 - `deploy/backup.py` —— 数据库备份（dump+gzip+**轮换 7 份**，密码不进命令行）与**恢复演练**（`--restore-to <临时库>` 核对行数，拒绝落到线上库名）
 
 ## 本地开发
@@ -168,13 +169,14 @@ npm run dev
 | 单元测试 | `MarkdownUtils` / 搜索输入清洗 / `LoginAttemptService`（登录双维度 + 改密 userId 维度）/ 计数 / 热度分 / 声望 / 改密 / AI 客户端（两个实现各一份测试，均以 stub 为上游）/ RAG 词袋与引用映射 / TL;DR 截断 | 100/100（`mvn verify`） |
 | `deploy/verify-deploy.py` | **上线自检（对部署后的站点/ compose 栈）**：静态资源 / 反代 / 鉴权语义 / 上传卷 / 中文检索 / 401 / AI 降级不报错 / **SSE 经 nginx 收到首帧** / **指标不暴露到公网** / **举报路由与管理员边界** / **站点统计可达** / **站点 config 可读 + 注册开关两态分支（F4：证明 `.env` 的开关真的进了容器）** | 28/28（2026-09-27 晚关态实测；开态 27/27） |
 | CI | `.github/workflows/ci.yml`：后端 `mvn verify` + 前端 `npm run build` + 前端契约测试（Markdown / 草稿 / 代码块 / 凭证刷新 / SSE 状态机 / 通知列表实时刷新 / AI 面板 等） | GitHub Actions |
+| 集成回归 | `.github/workflows/e2e.yml`：真的起 MySQL + Redis + 后端 + nginx，跑完整金路径（单测证明"每个函数对"，这条证明"串起来对"） | GitHub Actions |
 
 ## 目录结构
 
 ```
 codelkup/
 ├── docker-compose.yml        # 一键编排（四容器）
-├── deploy/                   # 上线交付包：deploy.sh / seed-demo.py / verify-deploy.py / .env 模板
+├── deploy/                   # 上线交付包：deploy.sh / seed-demo.py / verify-deploy.py / run-e2e.py / .env 模板
 ├── codelkup-backend/         # Spring Boot（Dockerfile + README + 验收脚本）
 ├── codelkup-frontend/        # Vue 3（Dockerfile + nginx.conf + 验收脚本）
 ├── docs/                     # DEV-DOC（技术权威）/ PLAN（排期）/ DEPLOY（上线手册）/ ASSESS（终检报告）

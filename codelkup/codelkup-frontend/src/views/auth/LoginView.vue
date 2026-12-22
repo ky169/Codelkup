@@ -6,10 +6,11 @@
  *          "邮箱是否存在 / 密码是否正确"一律交给后端 ——
  *          前端无法也不知道答案，而且后端做了防枚举（统一报"邮箱或密码错误"）。
  */
-import { reactive, ref } from 'vue'
+import { onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { useAuthStore } from '@/stores/auth'
+import { systemApi, type DemoLoginVO } from '@/api/system'
 import type { LoginRequest } from '@/types/api'
 
 const auth = useAuthStore()
@@ -33,6 +34,32 @@ const rules: FormRules<LoginRequest> = {
     { required: true, message: '请输入密码', trigger: 'blur' },
     { min: 8, message: '密码至少 8 位', trigger: 'blur' },
   ],
+}
+
+/**
+ * 演示账号。
+ *
+ * 为什么值得单独做：这个站点的第一读者是面试官/陌生访客，他们打开后大概率停在登录页 ——
+ * 手里没有任何账号，只能看到一个空表单。真实反馈就是"这站打不开/进不去"，
+ * 而其实服务一切正常。账号由后端 /system/config 决定是否下发，前端不写死任何凭据。
+ */
+const demoLogin = ref<DemoLoginVO | null>(null)
+
+onMounted(async () => {
+  try {
+    const cfg = await systemApi.config()
+    demoLogin.value = cfg.demoLogin ?? null
+  } catch {
+    // 静默失败：这只是"提示"，拿不到也不影响用户自己输账号登录
+  }
+})
+
+function fillDemo() {
+  if (!demoLogin.value) return
+  form.email = demoLogin.value.email
+  form.password = demoLogin.value.password
+  // 填错后留下的红色校验信息要立刻消失，否则用户会以为"填了还是错的"
+  formRef.value?.clearValidate()
 }
 
 async function onSubmit() {
@@ -121,6 +148,22 @@ async function onSubmit() {
         </el-button>
       </el-form>
 
+      <!-- 演示账号提示（仅站点显式开启时由后端下发） -->
+      <div v-if="demoLogin" class="auth-demo">
+        <div class="auth-demo-head">
+          <span class="auth-demo-title">演示账号</span>
+          <el-button link type="primary" size="small" @click="fillDemo">一键填入</el-button>
+        </div>
+        <div class="auth-demo-row">
+          <span class="auth-demo-key">邮箱</span>
+          <code class="auth-demo-val">{{ demoLogin.email }}</code>
+        </div>
+        <div class="auth-demo-row">
+          <span class="auth-demo-key">密码</span>
+          <code class="auth-demo-val">{{ demoLogin.password }}</code>
+        </div>
+      </div>
+
       <p class="auth-foot">
         还没有账号？
         <RouterLink :to="{ name: 'register', query: route.query }">立即注册</RouterLink>
@@ -201,6 +244,47 @@ async function onSubmit() {
   text-align: center;
   font-size: var(--text-sm);
   color: var(--color-muted-foreground);
+}
+
+.auth-demo {
+  margin-top: var(--space-5);
+  padding: var(--space-3) var(--space-4);
+  background: var(--color-accent-soft);
+  border: 1px dashed var(--color-border-subtle);
+  border-radius: var(--radius-md);
+}
+
+.auth-demo-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: var(--space-2);
+}
+
+.auth-demo-title {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--color-foreground);
+}
+
+.auth-demo-row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  font-size: var(--text-sm);
+  line-height: 1.9;
+}
+
+.auth-demo-key {
+  flex: 0 0 2.5rem;
+  color: var(--color-muted-foreground);
+}
+
+.auth-demo-val {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--color-foreground);
+  word-break: break-all;
 }
 
 @media (max-width: 480px) {

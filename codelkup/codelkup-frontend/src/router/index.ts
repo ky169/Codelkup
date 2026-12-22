@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
+import { tokenStorage } from '@/utils/request'
 import { ElMessage } from 'element-plus'
 
 /**
@@ -180,6 +181,19 @@ router.beforeEach(async (to) => {
   }
 
   if (to.meta.requiresAuth && !auth.isLoggedIn) {
+    // 上次校验是"因网络没问出来"而不是"确认未登录"：进页面前再试一次，
+    // 网络刚好恢复时用户就不必重新登录了
+    if (auth.sessionUnavailable) {
+      await auth.fetchCurrentUser()
+    }
+    if (auth.isLoggedIn) {
+      return true
+    }
+    if (auth.sessionUnavailable) {
+      // 仍然问不出来 ≠ 没登录（Cookie 可能完全有效），别把人丢进登录表单
+      ElMessage.error('网络异常，暂时无法确认登录状态，请检查网络后重试')
+      return true
+    }
     ElMessage.warning('请先登录')
     return { name: 'login', query: { redirect: to.fullPath } }
   }
@@ -189,9 +203,21 @@ router.beforeEach(async (to) => {
     return { name: 'home' }
   }
 
+  // 打开登录/注册页时，若这台浏览器登录过（有会话痕迹），先试一次 Cookie 恢复：
+  // 新标签页 / 网关抖动后误判为未登录时，这是最后一道自动补救。
+  if ((to.name === 'login' || to.name === 'register') && !auth.isLoggedIn && tokenStorage.hasSessionHint()) {
+    await auth.fetchCurrentUser()
+  }
+
   // 已登录时不该再看到登录/注册页
   if ((to.name === 'login' || to.name === 'register') && auth.isLoggedIn) {
-    return { name: 'home' }
+    // 回到最初想去的地方。
+    // ⚠️ 只接受站内路径（挡掉 //evil.com 这类协议相对地址），
+    //    且不能指回登录/注册页本身 —— 否则守卫会自我重定向成死循环。
+    const redirect = typeof to.query.redirect === 'string' ? to.query.redirect : ''
+    const safe = redirect.startsWith('/') && !redirect.startsWith('//')
+    const backToAuthPage = /^\/(login|register)(?:[/?#]|$)/.test(redirect)
+    return safe && !backToAuthPage ? redirect : { name: 'home' }
   }
 
   return true

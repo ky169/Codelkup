@@ -37,10 +37,32 @@ public class HealthController {
     @Value("${codelkup.auth.registration-enabled:true}")
     private boolean registrationEnabled = true;
 
-    @Operation(summary = "公开站点配置", description = "游客可读；目前只有注册开关（前端注册页展示用）")
+    /** 演示登录开关：默认关闭（见 application.yml 的 codelkup.demo-login 说明） */
+    @Value("${codelkup.demo-login.enabled:false}")
+    private boolean demoLoginEnabled = false;
+
+    @Value("${codelkup.demo-login.email:}")
+    private String demoLoginEmail = "";
+
+    @Value("${codelkup.demo-login.password:}")
+    private String demoLoginPassword = "";
+
+    @Operation(summary = "公开站点配置",
+            description = "游客可读；注册开关 + 演示账号（站点显式开启时才下发）")
     @GetMapping("/config")
     public Result<Map<String, Object>> config() {
-        return Result.success(Map.of("registrationEnabled", registrationEnabled));
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("registrationEnabled", registrationEnabled);
+        // ⚠️ 这个分支等于把一个账号的口令公开给匿名调用方，所以三件事同时成立才下发：
+        //    站点显式开启 + 账号非空 + 口令非空。任一不满足就干脆不返回这个字段，
+        //    前端据此不显示提示（而不是显示一个空框）。
+        if (demoLoginEnabled && !demoLoginEmail.isBlank() && !demoLoginPassword.isBlank()) {
+            Map<String, String> demo = new LinkedHashMap<>();
+            demo.put("email", demoLoginEmail);
+            demo.put("password", demoLoginPassword);
+            data.put("demoLogin", demo);
+        }
+        return Result.success(data);
     }
 
     @Operation(summary = "骨架自检", description = "依次探测 MySQL、Redis 连通性")

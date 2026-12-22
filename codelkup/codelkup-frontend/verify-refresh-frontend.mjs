@@ -16,6 +16,12 @@
  *   - GET  /api/users/me      ：token 不是最新的那个 → 200 + code 40101
  *   - POST /api/auth/refresh  ：refreshToken 有效 → 200 + 新 token 对；无效 → 200 + code 40102
  *
+ * 2026-12 追加用例 6-10：登录态"别乱清"与"能恢复"。
+ *   新标签页（sessionStorage 空）应当用 HttpOnly Cookie 恢复会话；
+ *   断网 / 5xx / 刷新超时属于"暂时问不出来"，**不许**清凭证（旧实现一律清）；
+ *   只有服务端明确否定（401xx / 401）才允许清。这组用例直接跑真实 auth store，
+ *   因为"清不清"这个判断散落在拦截器与 store 的协作里，只测 request.ts 覆盖不到。
+ *
  * 用 mock 而非真后端的理由：本脚本属于前端纯逻辑套件（不依赖 Java 服务与数据库），
  * 用 alias 把 axios 换成打了 baseURL 的实例即可完整走通拦截器链路。
  *
@@ -63,6 +69,11 @@ const backend = createHttpServer((req, res) => {
   const auth = req.headers.authorization || ''
 
   if (req.url.startsWith('/api/auth/refresh')) {
+    // 模拟"刷新请求发出去了但网络断了"（无响应）—— 用于验证暂时性失败不清凭证
+    if (globalThis.__REFRESH_MODE__ === 'network') {
+      req.socket.destroy()
+      return
+    }
     refreshCalls++
     let raw = ''
     req.on('data', (c) => (raw += c))
@@ -87,6 +98,12 @@ const backend = createHttpServer((req, res) => {
   }
 
   if (req.url.startsWith('/api/users/me')) {
+    // 模拟服务端故障（有响应但状态码 5xx）：与"断网"同属暂时性失败
+    if (globalThis.__ME_MODE__ === 'http503') {
+      res.writeHead(503, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ code: 50301, message: '服务暂不可用', data: null }))
+      return
+    }
     // 只有拿到刷新后的新 token 才算通过
     if (auth === 'Bearer ' + NEW_ACCESS) {
       send({ code: 0, message: 'success', data: { id: 1, nickname: '阿布' } })
@@ -244,6 +261,105 @@ try {
 }
 check('对照：非 silent 的 HTTP 500 会弹提示', globalThis.__elMsgs.length === before5 + 1,
   JSON.stringify(globalThis.__elMsgs.slice(before5)))
+
+/* ==================================================================
+   用例 6-10：登录态"别乱清"与"能恢复"（2026-12 修复）
+   ----------------------------------------------------------------
+   这一组测的是 store 层（真实 auth.ts + 真实 request.ts），因为要验的正是
+   "什么情况下才允许清凭证"这一判断 —— 它散落在拦截器与 store 的协作里，
+   只测 request.ts 覆盖不到。
+   ================================================================== */
+globalThis.__ME_MODE__ = 'ok'
+globalThis.__REFRESH_MODE__ = 'ok'
+globalThis.__REFRESH_FAIL__ = false
+
+const pinia = await vite.ssrLoadModule('pinia')
+const { useAuthStore } = await vite.ssrLoadModule('/src/stores/auth.ts')
+
+/** 每次新建一个 pinia，拿到**互不干扰**的 store 实例 */
+function newAuthStore() {
+  pinia.setActivePinia(pinia.createPinia())
+  return useAuthStore()
+}
+
+/* ---- 用例 6：新标签页（sessionStorage 空）+ 有会话痕迹 → 用 Cookie 自动恢复 ---- */
+skv.clear()
+kv.clear()
+kv.set('codelkup_has_session', '1') // 之前在这个浏览器登录过
+const redirectsBefore6 = redirects.length
+const refreshBefore6 = refreshCalls
+const auth6 = newAuthStore()
+const me6 = await auth6.fetchCurrentUser()
+check('新标签页：无 access 但 Cookie 有效 → 自动恢复登录（不再按游客处理）',
+  me6 && me6.id === 1, JSON.stringify(me6))
+check('新标签页：恢复时 refresh 恰好调用 1 次', refreshCalls - refreshBefore6 === 1,
+  '实际 ' + (refreshCalls - refreshBefore6))
+check('新标签页：access 已写入 sessionStorage', skv.get('codelkup_access_token') === NEW_ACCESS)
+check('新标签页：恢复过程不跳登录页', redirects.length === redirectsBefore6)
+
+/* ---- 用例 7：游客（无 access、无痕迹）→ 一个请求都不发 ---- */
+skv.clear()
+kv.clear()
+const refreshBefore7 = refreshCalls
+const auth7 = newAuthStore()
+const me7 = await auth7.fetchCurrentUser()
+check('游客：视为未登录', me7 === null)
+check('游客：不触发任何 refresh（不给游客白花往返、不吃限流额度）',
+  refreshCalls === refreshBefore7, '实际 ' + refreshCalls)
+check('游客：不标记"登录状态未知"', auth7.sessionUnavailable === false)
+
+/* ---- 用例 8：服务端 5xx（有响应但不是凭证问题）→ 保留 token ---- */
+kv.clear()
+skv.set('codelkup_access_token', 'EXPIRED_ACCESS')
+kv.set('codelkup_has_session', '1')
+globalThis.__ME_MODE__ = 'http503'
+const redirectsBefore8 = redirects.length
+const auth8 = newAuthStore()
+const me8 = await auth8.fetchCurrentUser()
+check('服务端 5xx：本次视为未登录（不伪装成已登录）', me8 === null)
+check('服务端 5xx：本地 access 必须保留（网络恢复后能自愈）',
+  skv.get('codelkup_access_token') === 'EXPIRED_ACCESS')
+check('服务端 5xx：标记 sessionUnavailable（守卫据此换提示并重试）', auth8.sessionUnavailable === true)
+check('服务端 5xx：不清会话痕迹', kv.get('codelkup_has_session') === '1')
+check('服务端 5xx：不跳登录页', redirects.length === redirectsBefore8)
+
+/* ---- 用例 9：token 过期 + 刷新时断网 → 暂时性失败，绝不清凭证 ---- */
+globalThis.__ME_MODE__ = 'ok'
+globalThis.__REFRESH_MODE__ = 'network'
+skv.set('codelkup_access_token', 'EXPIRED_ACCESS')
+kv.set('codelkup_has_session', '1')
+const redirectsBefore9 = redirects.length
+const auth9 = newAuthStore()
+const me9 = await auth9.fetchCurrentUser()
+check('刷新断网：本次视为未登录', me9 === null)
+check('刷新断网：access 保留（不算登出）', skv.get('codelkup_access_token') === 'EXPIRED_ACCESS')
+check('刷新断网：会话痕迹保留（下次还能试）', kv.get('codelkup_has_session') === '1')
+check('刷新断网：标记 sessionUnavailable', auth9.sessionUnavailable === true)
+check('刷新断网：不跳登录页', redirects.length === redirectsBefore9)
+check('刷新断网：不弹"登录已过期"这类误导提示',
+  !globalThis.__elMsgs.some((m) => String(m).includes('登录')), JSON.stringify(globalThis.__elMsgs))
+
+/* ---- 用例 10：新标签页 + Cookie 确认失效 → 清痕迹，且不反复试探 ---- */
+globalThis.__REFRESH_MODE__ = 'ok'
+globalThis.__REFRESH_FAIL__ = true
+skv.clear()
+kv.clear()
+kv.set('codelkup_has_session', '1')
+const redirectsBefore10 = redirects.length
+const auth10 = newAuthStore()
+const me10 = await auth10.fetchCurrentUser()
+check('新标签页 + Cookie 失效：视为游客', me10 === null)
+check('新标签页 + Cookie 失效：清掉会话痕迹（下次不再白试）',
+  !kv.get('codelkup_has_session'))
+check('新标签页 + Cookie 失效：不跳登录页（本来就没在登录态里）',
+  redirects.length === redirectsBefore10)
+check('新标签页 + Cookie 失效：不标记 sessionUnavailable（这是明确结论，不是未知）',
+  auth10.sessionUnavailable === false)
+
+// 复位，避免影响后续可能新增的用例
+globalThis.__REFRESH_FAIL__ = false
+globalThis.__REFRESH_MODE__ = 'ok'
+globalThis.__ME_MODE__ = 'ok'
 
 /* ============ 收尾 ============ */
 await vite.close()

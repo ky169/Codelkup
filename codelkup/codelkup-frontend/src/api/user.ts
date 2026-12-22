@@ -1,4 +1,4 @@
-import { get, post, put, upload } from '@/utils/request'
+import { get, post, put, upload, type RequestConfig } from '@/utils/request'
 import type {
   CurrentUserVO,
   LoginRequest,
@@ -38,8 +38,13 @@ export const userApi = {
    */
   ranking: (limit = 20) => get<RankingUserVO[]>('/users/ranking', { limit }),
 
-  /** 本人资料（含邮箱） */
-  getMe: () => get<CurrentUserVO>('/users/me'),
+  /**
+   * 本人资料（含邮箱）。
+   *
+   * `config` 主要用于启动时的登录态校验：那是**后台探测**而不是用户操作，
+   * 网络抖动时不该在首页弹红条（是否提示、怎么提示由调用方决定）。
+   */
+  getMe: (config?: RequestConfig) => get<CurrentUserVO>('/users/me', undefined, config),
 
   updateMe: (data: ProfileUpdateRequest) => put<CurrentUserVO>('/users/me', data),
 
