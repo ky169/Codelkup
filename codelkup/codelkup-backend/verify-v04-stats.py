@@ -52,7 +52,12 @@ def _dev_pw() -> str:
     sys.exit(1)
 
 
-DB_ARGS = ["-h127.0.0.1", "-ucodelkup", "-p" + _dev_pw(), "codelkup", "-N", "-B",
+# ⚠️ 安全审计 run-2：口令走 MYSQL_PWD 环境变量（subprocess 默认继承），不再拼进 argv ——
+#    原先的 "-p" + _dev_pw() 会让口令出现在 mysql 进程的命令行参数里，
+#    同机任意用户都能通过 ps / /proc/<pid>/cmdline 读到，与 deploy/backup.py
+#    已确立的 "-e MYSQL_PWD"（name-only）口径不一致。
+os.environ["MYSQL_PWD"] = _dev_pw()
+DB_ARGS = ["-h127.0.0.1", "-ucodelkup", "codelkup", "-N", "-B",
            "--default-character-set=utf8mb4"]
 REDIS_HOST = "127.0.0.1"
 REDIS_PORT = 6379

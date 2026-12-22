@@ -74,7 +74,15 @@ def restore_to_target(args, out_dir: Path, env: dict) -> int:
     """
     live_db = env.get("DB_NAME") or "codelkup"
     name = args.restore_to
-    if name == live_db:
+    # ⚠️ 安全审计 run-2：库名随后会被拼进 CREATE/DROP 的 SQL，而 `mysql -e` 支持多语句。
+    #    原来的护栏只做**字符串全等**比较，于是 `--restore-to 'x`; DROP DATABASE codelkup; --'`
+    #    既不等于 live_db（护栏放行），又会在库里执行额外的 DROP —— 等于这条专门用来
+    #    "防误删线上库"的控制可被一个参数绕过。
+    #    修法：先做 SQL 标识符白名单校验（字母/数字/下划线），再与线上库名做大小写归一比较。
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_]{1,64}", name):
+        print("✗ 临时库名不合法：只允许字母、数字、下划线，长度 1~64 —— 收到：%r" % (name,))
+        return 1
+    if name.lower() == live_db.lower():
         print("✗ 拒绝恢复到线上库 %s —— 这是演练命令，请给一个临时库名（如 codelkup_restoretest）" % live_db)
         return 1
     files = list_backups(out_dir)

@@ -105,6 +105,18 @@ public class TokenStore {
         return result != null && result == 1L;
     }
 
+    /**
+     * 读取该用户**当前**有效的 refresh 白名单值（不存在则返回 null）。
+     *
+     * <p>安全审计 run-2：登出在 access 失效时会用 refresh 反解归属用户、补做服务端撤销
+     * （run-1 的修复）。但反解若只验签名、不比对槽位，则一枚**已轮换作废**的 refresh
+     * 仍能触发整条注销链 —— 等于把"死凭证"变成可反复使用的踢人手段（本地已实测复现）。
+     * 提供本方法供调用方比对，使"凭证一经作废即不可再产生副作用"这一不变式重新成立。
+     */
+    public String currentRefreshToken(Long userId) {
+        return stringRedisTemplate.opsForValue().get(RedisKeys.REFRESH_TOKEN + userId);
+    }
+
     public void removeRefreshToken(Long userId) {
         stringRedisTemplate.delete(RedisKeys.REFRESH_TOKEN + userId);
     }

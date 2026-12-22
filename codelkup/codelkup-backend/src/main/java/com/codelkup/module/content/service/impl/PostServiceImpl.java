@@ -341,6 +341,21 @@ public class PostServiceImpl implements PostService {
         update.setStatus(isAdmin && !existing.getAuthorId().equals(operatorId)
                 ? Post.STATUS_BANNED : Post.STATUS_DELETED);
         postMapper.updateById(update);
+
+        // ★ 安全审计 run-2：采纳声望必须随帖子一起回收。
+        //   改判、删除被采纳的评论、提问帖改普通帖（本文件 update）三条路径都会收回，
+        //   **唯独删除帖子漏了** —— 于是"发帖 → 被采纳 → 删帖"可以无限循环刷 +15 声望
+        //   （本地对照实验已证实：删帖净变化 0，而删被采纳评论净变化 -15，
+        //    说明回收机制本身是好的、这里只是唯一遗漏的入口）。
+        //
+        //   ⚠️ 位置**必须早于逻辑删除**：clearAcceptedComment 的 SQL 带 `deleted = 0` 条件，
+        //   放到 deleteById 之后会永远匹配 0 行（首轮回归实测：净变化仍为 0）。
+        //   并发双删也不会重复回收 —— 它是条件更新（accepted_comment_id = 期望值），
+        //   第一次清空后第二次自然匹配 0 行、revokeAcceptance 直接返回 false。
+        if (existing.getAcceptedCommentId() != null) {
+            commentService.revokeAcceptance(id, existing.getAcceptedCommentId(), existing.getAuthorId());
+        }
+
         // ⚠️ 用**影响行数**判定"这次删除是不是真的发生了"：并发双删时只有一次
         //    deleteById 返回 1，另一次返回 0 —— 若不看结果直接往下走，
         //    板块/标签计数会被扣两次（帖子却只少了一篇）。

@@ -45,11 +45,23 @@ if [[ ! -f .env ]]; then
 fi
 
 log "校验 .env 关键项"
-# ⚠️ 解析前统一去掉 CR（第三轮审计）：在 Windows 上编辑过的 .env 是 CRLF，
-#    直接 `source` 会把 \r 带进密码 / JWT 的值里 —— 表现为"compose 起得来、
-#    但后端连不上库"这类很难查的故障。这里用进程替换读入去 CR 后的副本，
-#    不落临时文件、不改动原始 .env。
-set -a; . <(tr -d '\r' < ./.env); set +a
+# ⚠️ 安全审计 run-2：**不再 `source` .env**。.env 被当作 shell 脚本执行时，其中任何
+#    `$(...)` / 反引号都会被运行（能写 .env 的人即可在部署机执行任意命令）；
+#    另外原实现只检查"是否还等于模板占位值"，于是**非模板但极弱的口令会静默通过**
+#    （实测：仓库根 .env 里的开发弱口令全部不含 CHANGE_ME，会被判为合规放行）。
+#    改为逐行 KEY=VALUE 解析（赋值不做命令替换 → 无执行面），再补口令强度下限。
+#    解析前统一去 CR：Windows 上编辑过的 .env 是 CRLF，`\r` 会混进口令值里，
+#    表现为"compose 起得来、但后端连不上库"这类很难查的故障。
+while IFS= read -r __line || [[ -n "$__line" ]]; do
+  __line="${__line%$'\r'}"
+  case "$__line" in ''|'#'*) continue ;; esac
+  __key="${__line%%=*}"
+  __val="${__line#*=}"
+  [[ "$__key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+  export "$__key=$__val"
+done < ./.env
+unset __line __key __val
+
 [[ -n "${DB_PASSWORD:-}"        ]] || fail ".env 缺少 DB_PASSWORD"
 [[ -n "${MYSQL_ROOT_PASSWORD:-}" ]] || fail ".env 缺少 MYSQL_ROOT_PASSWORD"
 [[ -n "${REDIS_PASSWORD:-}"     ]] || fail ".env 缺少 REDIS_PASSWORD（第四轮审计：Redis 已启 requirepass）"
@@ -59,6 +71,13 @@ for v in DB_PASSWORD MYSQL_ROOT_PASSWORD REDIS_PASSWORD JWT_SECRET; do
     *CHANGE_ME*|*change-me*) fail "$v 还是模板占位值，必须改掉（openssl rand -base64 24）" ;;
   esac
 done
+# 口令强度下限（安全审计 run-2 新增）：DB / root / Redis 三类口令此前**没有任何强度检查**，
+# 只要不等于模板占位值就放行 —— 本地开发用的 6 位口令能被当成生产口令部署上线。
+for v in DB_PASSWORD MYSQL_ROOT_PASSWORD REDIS_PASSWORD; do
+  __pv="${!v}"   # 间接引用取值（${#!v} 不是合法语法）
+  [[ ${#__pv} -ge 12 ]] || fail "$v 只有 ${#__pv} 个字符，生产环境要求 ≥12（openssl rand -base64 24）"
+done
+unset __pv
 [[ ${#JWT_SECRET} -ge 32 ]] || fail "JWT_SECRET 只有 ${#JWT_SECRET} 字节，HS256 要求 ≥32（后端也会启动失败）"
 echo "  WEB_PORT=${WEB_PORT:-8080}  DB_NAME=${DB_NAME:-codelkup}  JVM_MAX_RAM_PERCENTAGE=${JVM_MAX_RAM_PERCENTAGE:-75.0}"
 

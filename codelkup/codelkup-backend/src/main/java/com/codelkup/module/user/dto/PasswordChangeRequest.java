@@ -26,6 +26,10 @@ public class PasswordChangeRequest {
 
     @Schema(description = "原密码", requiredMode = Schema.RequiredMode.REQUIRED)
     @NotBlank(message = "请输入原密码")
+    // ⚠️ 安全审计 run-2：补长度上限（与 LoginRequest 同一处缺口）—— 未限长的输入会
+    //    直接进 BCrypt 比对；虽然 BCrypt 对超长口令是常数成本，但保持与注册/登录的
+    //    校验口径一致，避免"某个入口可以塞任意长度"的不对称。
+    @Size(max = 32, message = "密码长度不能超过 32 个字符")
     private String oldPassword;
 
     @Schema(description = "新密码（8~32 位，至少含字母和数字）", requiredMode = Schema.RequiredMode.REQUIRED)

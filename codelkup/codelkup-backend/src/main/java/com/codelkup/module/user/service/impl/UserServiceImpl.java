@@ -86,7 +86,7 @@ public class UserServiceImpl implements UserService {
         User user = new User();
         user.setEmail(email);
         user.setPassword(passwordEncoder.encode(request.getPassword()));
-        user.setNickname(request.getNickname().trim());
+        user.setNickname(normalizeNickname(request.getNickname()));
         user.setRole(0);
         user.setStatus(0);
         user.setReputation(0);
@@ -212,7 +212,11 @@ public class UserServiceImpl implements UserService {
     public void logout(String accessToken, Long userId) {
         if (accessToken != null) {
             Claims claims = jwtTokenProvider.parse(accessToken);
-            if (claims != null) {
+            // ⚠️ 安全审计 run-2：这里必须判类型。parse 不区分 access / refresh ——
+            //    若客户端把一枚 refresh 塞进 Authorization（其默认 TTL 为 7 天），
+            //    黑名单会写入一个 TTL 最长 7 天、且**永远不会被读取**的垃圾键
+            //    （过滤器只对 access 查黑名单），违反 TokenStore 承诺的 TTL 不变量。
+            if (claims != null && jwtTokenProvider.isAccessToken(claims)) {
                 tokenStore.blacklistAccessToken(claims);
             }
             // access 已过期时 parse 返回 null，这里静默放过 —— 属预期：
@@ -250,7 +254,32 @@ public class UserServiceImpl implements UserService {
         if (claims == null || !jwtTokenProvider.isRefreshToken(claims)) {
             return null;
         }
-        return jwtTokenProvider.getUserId(claims);
+        Long userId = jwtTokenProvider.getUserId(claims);
+        // ⚠️ 安全审计 run-2：只验签名不够 —— 已轮换/已撤销的 refresh **签名依然有效**。
+        //    若在此直接放行，攻击者持任意一枚旧 refresh（7 天 TTL 内）就能反复触发
+        //    注销链把该账号踢下线，且改密也无法自保（改密不改签名有效期）。
+        //    本地实测已复现：用一枚已轮换作废的 refresh 调 logout 返回成功，
+        //    随后当前有效的 refresh 立即被拒 40102。
+        //    因此必须再比对"它是否仍是该用户当前的槽位值"，不等即视为无权定位。
+        if (userId == null || !refreshToken.equals(tokenStore.currentRefreshToken(userId))) {
+            return null;
+        }
+        return userId;
+    }
+
+    /**
+     * 昵称规范化 + 长度校验（安全审计 run-2）。
+     *
+     * <p>DTO 上的 {@code @Size(min = 2, max = 20)} 作用在**原始串**上，而服务端随后才 trim ——
+     * 于是 {@code "a "} 能通过校验、落库后变成单字符 {@code "a"}，绕过长度下限
+     * （可用来抢注极易混淆的单字昵称）。这里统一"先 trim 再判"，把窗口关掉。
+     */
+    private String normalizeNickname(String raw) {
+        String v = raw == null ? null : raw.trim();
+        if (v != null && (v.length() < 2 || v.length() > 20)) {
+            throw new BusinessException(ErrorCode.PARAM_ERROR, "昵称长度需为 2~20 位（首尾空格不计）");
+        }
+        return v;
     }
 
     // ==================== 修改密码 ====================
@@ -296,7 +325,11 @@ public class UserServiceImpl implements UserService {
         tokenStore.removeRefreshToken(userId);
         if (accessToken != null) {
             Claims claims = jwtTokenProvider.parse(accessToken);
-            if (claims != null) {
+            // ⚠️ 安全审计 run-2：这里必须判类型。parse 不区分 access / refresh ——
+            //    若客户端把一枚 refresh 塞进 Authorization（其默认 TTL 为 7 天），
+            //    黑名单会写入一个 TTL 最长 7 天、且**永远不会被读取**的垃圾键
+            //    （过滤器只对 access 查黑名单），违反 TokenStore 承诺的 TTL 不变量。
+            if (claims != null && jwtTokenProvider.isAccessToken(claims)) {
                 tokenStore.blacklistAccessToken(claims);
             }
         }
@@ -345,7 +378,7 @@ public class UserServiceImpl implements UserService {
 
         // MyBatis-Plus 的 updateById 默认忽略 null 字段，天然是"部分更新"
         if (request.getNickname() != null) {
-            update.setNickname(request.getNickname().trim());
+            update.setNickname(normalizeNickname(request.getNickname()));
         }
         if (request.getBio() != null) {
             // 允许传空串来"清空简介"：空串不是 null，会被正常写入
