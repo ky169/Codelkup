@@ -60,13 +60,29 @@ public class NotificationService {
      * 不含时间：同一人对同一帖子的多次点赞，在用户眼里本来就是"同一件事"。
      */
     public void create(NotificationEvent event) {
+        if (insertOnly(event)) {
+            // 落库后推一次未读数（没有 SSE 连接时是一次空遍历，不产生额外查询）
+            sseService.notifyUnread(event.receiverId());
+        }
+    }
+
+    /**
+     * 只落库、不推送 —— 供 outbox 投递器调用。
+     *
+     * <p>为什么把推送拆出去：投递器要把"插通知"和"把事件标记为已投递"放进**同一个事务**；
+     * 如果这里顺手推了 SSE，一旦事务回滚，用户已经看到一个并不存在的未读数。
+     * 所以推送由调用方在事务提交之后自己做。
+     *
+     * @return true = 真的插入了一条；false = 被「不给自己发」或「同源未读」规则跳过
+     */
+    public boolean insertOnly(NotificationEvent event) {
         if (event.receiverId() == null) {
-            return;
+            return false;
         }
         if (event.receiverId().equals(event.senderId())) {
             log.debug("跳过自己触发自己的通知 | receiverId={} | type={}",
                     event.receiverId(), event.type());
-            return;
+            return false;
         }
 
         // 合并：已有同源未读通知就不再插入，避免来回操作刷屏
@@ -76,7 +92,7 @@ public class NotificationService {
         if (similar > 0) {
             log.debug("已存在同源未读通知，跳过 | receiverId={} | type={} | targetId={}",
                     event.receiverId(), event.type(), event.targetId());
-            return;
+            return false;
         }
 
         String senderNickname = resolveNickname(event.senderId());
@@ -92,11 +108,9 @@ public class NotificationService {
 
         notificationMapper.insert(notification);
 
-        // 落库后推一次未读数（没有 SSE 连接时是一次空遍历，不产生额外查询）
-        sseService.notifyUnread(event.receiverId());
-
         log.debug("通知已落库 | receiverId={} | type={} | targetId={}",
                 event.receiverId(), event.type(), event.targetId());
+        return true;
     }
 
     // ==================== 读取 ====================

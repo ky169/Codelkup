@@ -114,6 +114,9 @@ class UserServiceImplTest {
         when(passwordEncoder.encode("newpass456")).thenReturn(NEW_HASH);
         Claims claims = mock(Claims.class);
         when(jwtTokenProvider.parse(TOKEN)).thenReturn(claims);
+        // 安全审计 run-2：只有 typ=access 的 token 才进黑名单
+        // （否则把 refresh 塞进 Authorization 会写出一个 7 天不死、且永远没人读的黑名单键）
+        when(jwtTokenProvider.isAccessToken(claims)).thenReturn(true);
 
         service.changePassword(USER_ID, request("oldpass123", "newpass456"), TOKEN);
 
@@ -148,8 +151,28 @@ class UserServiceImplTest {
         when(jwtTokenProvider.parse("r-token")).thenReturn(claims);
         when(jwtTokenProvider.isRefreshToken(claims)).thenReturn(true);
         when(jwtTokenProvider.getUserId(claims)).thenReturn(USER_ID);
+        // 安全审计 run-2：签名有效还不够，必须是**当前槽位**的那一枚
+        when(tokenStore.currentRefreshToken(USER_ID)).thenReturn("r-token");
 
         assertEquals(USER_ID, service.resolveRefreshOwner("r-token"));
+    }
+
+    /**
+     * 已轮换作废的 refresh 不得再定位用户（安全审计 run-2）。
+     *
+     * <p>否则一枚"死凭证"（签名仍有效、TTL 还有 7 天）能反复触发整条注销链，
+     * 等于把登出兜底变成可反复使用的踢人手段。
+     */
+    @Test
+    void resolveRefreshOwner_rotatedToken_returnsNull() {
+        Claims claims = mock(Claims.class);
+        when(jwtTokenProvider.parse("old-r-token")).thenReturn(claims);
+        when(jwtTokenProvider.isRefreshToken(claims)).thenReturn(true);
+        when(jwtTokenProvider.getUserId(claims)).thenReturn(USER_ID);
+        // 槽位里已经是轮换后的新 token
+        when(tokenStore.currentRefreshToken(USER_ID)).thenReturn("new-r-token");
+
+        assertNull(service.resolveRefreshOwner("old-r-token"));
     }
 
     /**
