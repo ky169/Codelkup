@@ -53,6 +53,23 @@ def log(msg):
     print(msg, flush=True)
 
 
+def fail_annotation(title, text, limit=8):
+    """把失败原因写成 GitHub Actions 注释（::error::），让它出现在运行页的“说明”面板里。
+
+    理由：CI 里失败时，真正的原因埋在几百行日志中间，翻起来很费劲；
+    而 GitHub 会把带 ::error:: 前缀的行直接渲染到摘要页 —— 一眼可见。
+    本地执行时这些前缀没有副作用（只是多几个字）。
+    """
+    log("[FAIL] " + title)
+    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()][:limit]
+    if not lines:
+        print("::error::" + title, flush=True)
+        return
+    for line in lines:
+        # % 是 GitHub 注释里的转义符；\r 在日志里没意义
+        print("::error::" + line.replace("%", "%25").replace("\r", ""), flush=True)
+
+
 def compose(*args, capture=False):
     cmd = ["docker", "compose", "-p", PROJECT, "--env-file", str(ENV_FILE)] + COMPOSE_BASE + list(args)
     log("  $ " + " ".join(cmd[3:]))
@@ -151,13 +168,14 @@ def main():
         r = compose("up", "-d", *build_args, capture=True)
         if r.returncode != 0:
             print(r.stdout or "")
-            log("[FAIL] 起栈失败")
+            fail_annotation("起栈失败（docker compose up 返回非 0）", r.stdout)
             return 2
         up = True
 
         log("[4/5] 等站点可用（上限 %ds）" % args.timeout)
         if not wait_healthy(args.port, args.timeout):
             dump_logs()
+            fail_annotation("站点在 %ds 内没有就绪" % args.timeout, "")
             return 2
 
         log("[5/5] 跑金路径")

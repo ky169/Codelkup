@@ -47,6 +47,15 @@ jobs:
         with:
           python-version: '3.11'
 
+      # 先打印环境信息：CI 里起栈失败时，最先要排除的就是引擎/版本/磁盘这三件事。
+      # 它们放在日志最前面，配合下面的 ::error:: 注释，基本能一次定位。
+      - name: 环境信息
+        run: |
+          docker version
+          docker compose version
+          df -h /
+          free -h || true
+
       # 一条命令做完全部环境生命周期：生成一次性密钥 → 起栈（含镜像构建）
       # → 等**业务可用**（/api/system/health 里 mysql/redis 都 UP）→ 走查 → 拆栈。
       # 失败时脚本自己会把后端日志倒到 stdout，不需要在这里再补一步。
