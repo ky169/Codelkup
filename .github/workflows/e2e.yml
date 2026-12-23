@@ -59,5 +59,26 @@ jobs:
       # 一条命令做完全部环境生命周期：生成一次性密钥 → 起栈（含镜像构建）
       # → 等**业务可用**（/api/system/health 里 mysql/redis 都 UP）→ 走查 → 拆栈。
       # 失败时脚本自己会把后端日志倒到 stdout，不需要在这里再补一步。
-      - name: 起一次性栈并跑金路径
-        run: python3 deploy/run-e2e.py --timeout 600
+      #
+      # 重试策略（只重试环境失败）：
+      #   run-e2e.py 的退出码约定 —— 0 通过 / 1 业务断言失败 / 2 环境没起来。
+      #   runner 拉镜像被限流、Docker Hub 抖动都属于 2，重试一次基本能过；
+      #   而 1 是真问题，必须立刻红，**绝不能重试** —— 否则偶发通过会把 bug 掩盖掉。
+      #   同理，只有 2 才清理残留栈再重跑，避免重试踩到上一次的半成品。
+      - name: 起一次性栈并跑金路径（环境失败自动重试一次）
+        run: |
+          set +e
+          python3 deploy/run-e2e.py --timeout 600
+          code=$?
+          if [ "$code" -eq 2 ]; then
+            echo "::warning::起栈失败（多为 runner 拉镜像抖动），清理残留后重试一次"
+            docker compose -p codelkup-e2e --env-file .env.e2e \
+              -f docker-compose.yml -f docker-compose.e2e.yml down -v || true
+            sleep 15
+            python3 deploy/run-e2e.py --timeout 600
+            code=$?
+          fi
+          if [ "$code" -eq 0 ]; then
+            echo "::notice::金路径 44 项通过"
+          fi
+          exit "$code"
